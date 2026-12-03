@@ -41,11 +41,13 @@ public class SimuladorBlackjack {
         int derrotas = 0;
         int empates = 0;
         double beneficio = 0.0;
+        double totalApostado = 0.0;
 
+        boolean esIA = estrategia instanceof AgenteAPI;
         ManoBJ dealer = new ManoBJ();
 
         for (int partida = 1; partida <= numPartidas; partida++) {
-            if (estrategia instanceof AgenteAPI) {
+            if (esIA) {
                 System.out.printf("%n--- Partida IA %d/%d (semilla=%d) ---%n", partida, numPartidas, semilla);
             }
 
@@ -54,6 +56,8 @@ public class SimuladorBlackjack {
 
             ManoBJ manoInicial = new ManoBJ();
             manoInicial.setApuesta(1.0);
+            totalApostado += manoInicial.getApuesta();
+
             manoInicial.agregar(repartirSeguro(baraja, rngSemilla));
             dealer.agregar(repartirSeguro(baraja, rngSemilla));
             manoInicial.agregar(repartirSeguro(baraja, rngSemilla));
@@ -68,11 +72,20 @@ public class SimuladorBlackjack {
                 boolean aceptaSeguro = estrategia.tomarSeguro(manoInicial, cartaVisibleBanca);
                 if (aceptaSeguro) {
                     double apuestaSeguro = manoInicial.getApuesta() * 0.5;
+                    totalApostado += apuestaSeguro;
                     if (dealer.esBlackjackNatural()) {
                         resultadoSeguro += apuestaSeguro * 2.0;
+                        if (esIA) {
+                            System.out.printf("  [Evento] Seguro ACEPTADO y banca tiene BJ -> %+.2f%n", apuestaSeguro * 2.0);
+                        }
                     } else {
                         resultadoSeguro -= apuestaSeguro;
+                        if (esIA) {
+                            System.out.printf("  [Evento] Seguro ACEPTADO pero banca no tiene BJ -> %+.2f%n", -apuestaSeguro);
+                        }
                     }
+                } else if (esIA) {
+                    System.out.println("  [Evento] Banca muestra As -> Seguro RECHAZADO");
                 }
             }
 
@@ -83,12 +96,21 @@ public class SimuladorBlackjack {
                 double netoRonda = resultadoSeguro;
                 if (jugBJ && dealBJ) {
                     empates++;
+                    if (esIA) {
+                        System.out.printf("  [Evento] Ambos tienen BLACKJACK NATURAL -> EMPATE (neto: %+.2f)%n", netoRonda);
+                    }
                 } else if (jugBJ) {
                     victorias++;
                     netoRonda += manoInicial.getApuesta() * pagoBlackjackNatural;
+                    if (esIA) {
+                        System.out.printf("  [Evento] ¡BLACKJACK NATURAL del jugador! -> VICTORIA (neto: %+.2f)%n", netoRonda);
+                    }
                 } else {
                     derrotas++;
                     netoRonda -= manoInicial.getApuesta();
+                    if (esIA) {
+                        System.out.printf("  [Evento] BLACKJACK NATURAL de la banca -> DERROTA (neto: %+.2f)%n", netoRonda);
+                    }
                 }
                 beneficio += netoRonda;
                 continue;
@@ -106,6 +128,10 @@ public class SimuladorBlackjack {
                         && ManoBJ.valorCarta(manoActual.getCartas().get(0)) == 11;
 
                 if (splitDeAses) {
+                    if (esIA) {
+                        System.out.printf("  [Evento] Mano %d (split de Ases, pts=%d) queda plantada automáticamente%n",
+                                idxMano + 1, manoActual.puntuacion());
+                    }
                     idxMano++;
                     continue;
                 }
@@ -123,7 +149,9 @@ public class SimuladorBlackjack {
                     } else if (elegida == AccionBJ.PEDIR) {
                         manoActual.agregar(repartirSeguro(baraja, rngSemilla));
                     } else if (elegida == AccionBJ.DOBLAR) {
-                        manoActual.setApuesta(manoActual.getApuesta() * 2.0);
+                        double apuestaExtra = manoActual.getApuesta();
+                        totalApostado += apuestaExtra;
+                        manoActual.setApuesta(apuestaExtra * 2.0);
                         manoActual.setDoblada(true);
                         manoActual.agregar(repartirSeguro(baraja, rngSemilla));
                         break;
@@ -135,6 +163,7 @@ public class SimuladorBlackjack {
                         nuevaMano.setApuesta(manoActual.getApuesta());
                         nuevaMano.setEsDeSplit(true);
                         nuevaMano.agregar(cartaMovida);
+                        totalApostado += nuevaMano.getApuesta();
 
                         manoActual.setEsDeSplit(true);
                         manoActual.agregar(repartirSeguro(baraja, rngSemilla));
@@ -163,31 +192,59 @@ public class SimuladorBlackjack {
 
             if (algunaManoViva) {
                 banca.jugarTurno(dealer, baraja);
+            } else if (esIA) {
+                System.out.println("  [Evento] Todas las manos del jugador se pasaron; la banca no juega");
             }
 
             int pDeal = dealer.puntuacion();
             boolean dealSePaso = dealer.sePaso();
 
             double netoManos = resultadoSeguro;
-            for (ManoBJ m : manosJugador) {
+            for (int i = 0; i < manosJugador.size(); i++) {
+                ManoBJ m = manosJugador.get(i);
                 double ap = m.getApuesta();
+                int pJug = m.puntuacion();
+                String etiqueta;
+                double deltaMano;
+
                 if (m.sePaso()) {
                     derrotas++;
-                    netoManos -= ap;
-                } else if (dealSePaso || m.puntuacion() > pDeal) {
+                    deltaMano = -ap;
+                    etiqueta = "DERROTA (jugador se pasa con " + pJug + ")";
+                } else if (dealSePaso || pJug > pDeal) {
                     victorias++;
-                    netoManos += ap;
-                } else if (m.puntuacion() < pDeal) {
+                    deltaMano = ap;
+                    etiqueta = dealSePaso
+                            ? "VICTORIA (banca se pasa con " + pDeal + ")"
+                            : "VICTORIA (" + pJug + " vs " + pDeal + ")";
+                } else if (pJug < pDeal) {
                     derrotas++;
-                    netoManos -= ap;
+                    deltaMano = -ap;
+                    etiqueta = "DERROTA (" + pJug + " vs " + pDeal + ")";
                 } else {
                     empates++;
+                    deltaMano = 0.0;
+                    etiqueta = "EMPATE (" + pJug + " vs " + pDeal + ")";
+                }
+
+                netoManos += deltaMano;
+                if (esIA) {
+                    String prefijoMano = manosJugador.size() > 1 ? "Mano " + (i + 1) + ": " : "";
+                    System.out.printf("  [Resultado] %s%s (neto mano: %+.2f)%n", prefijoMano, etiqueta, deltaMano);
                 }
             }
             beneficio += netoManos;
         }
 
-        return new ResultadoSimulacion(estrategia.nombre(), numPartidas, victorias, derrotas, empates, beneficio);
+        return new ResultadoSimulacion(
+                estrategia.nombre(),
+                numPartidas,
+                victorias,
+                derrotas,
+                empates,
+                beneficio,
+                totalApostado
+        );
     }
 
     private List<AccionBJ> accionesPermitidas(ManoBJ mano, int totalManosActivas) {

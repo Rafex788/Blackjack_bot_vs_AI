@@ -1,10 +1,17 @@
 package blackjack.juego;
 
 import cartas.Carta;
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -16,14 +23,17 @@ public class AgenteAPI implements JugadorEstrategia {
     /** Pon a true para ver la respuesta JSON cruda de la Decisions API. */
     private static final boolean DEBUG_DECISIONS = false;
 
+    private static final String ARCHIVO_CACHE_POR_DEFECTO = "cache_decisiones_bj.txt";
+
     private static final String INSTRUCCION_ACCION =
             "Elige la mejor accion de Blackjack segun la estrategia optima para el estado descrito "
-            + "(puntuacion, mano suave y carta visible de la banca).";
+            + "(cartas, puntuacion, mano suave, pareja dividible y carta visible de la banca).";
 
     private final ProveedorLLM proveedor;
     private final String apiKey;
     private final String modelo;
     private final int maxPartidasIA;
+    private final Path rutaCache;
     private final HttpClient httpClient;
     private final Map<String, AccionBJ> cacheDecisiones = new ConcurrentHashMap<>();
     private final AtomicInteger llamadasApi = new AtomicInteger(0);
@@ -31,17 +41,29 @@ public class AgenteAPI implements JugadorEstrategia {
     private long ultimaLlamadaMs = 0;
 
     public AgenteAPI(ProveedorLLM proveedor, String apiKey, String modelo) {
-        this(proveedor, apiKey, modelo, 15);
+        this(proveedor, apiKey, modelo, 15, Path.of(ARCHIVO_CACHE_POR_DEFECTO));
     }
 
     public AgenteAPI(ProveedorLLM proveedor, String apiKey, String modelo, int maxPartidasIA) {
+        this(proveedor, apiKey, modelo, maxPartidasIA, Path.of(ARCHIVO_CACHE_POR_DEFECTO));
+    }
+
+    public AgenteAPI(
+            ProveedorLLM proveedor,
+            String apiKey,
+            String modelo,
+            int maxPartidasIA,
+            Path rutaCache
+    ) {
         this.proveedor = proveedor;
         this.apiKey = apiKey;
         this.modelo = modelo;
         this.maxPartidasIA = Math.max(1, maxPartidasIA);
+        this.rutaCache = (rutaCache != null) ? rutaCache : Path.of(ARCHIVO_CACHE_POR_DEFECTO);
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(15))
                 .build();
+        cargarCacheDesdeArchivo();
     }
 
     private boolean esModeloDecisionApi() {
@@ -69,6 +91,7 @@ public class AgenteAPI implements JugadorEstrategia {
         }
 
         boolean soft = manoJugador.esSoft();
+        boolean esPareja = manoJugador.esPareja();
         int bancaVal = ManoBJ.valorCarta(cartaVisibleBanca);
         String listaAcciones = accionesPermitidas.stream()
                 .map(Enum::name)
@@ -84,14 +107,28 @@ public class AgenteAPI implements JugadorEstrategia {
             return cached;
         }
 
+        String cartasJugadorStr = manoJugador.getCartas().stream()
+                .map(Carta::get_carta_String)
+                .collect(Collectors.joining(", "));
+
         String descripcionEstado = """
                 Juegas al Blackjack (regla: la banca pide hasta 17 o más; blackjack paga 3:2; doblar roba 1 carta y planta; dividir separa pareja).
                 Estado actual:
+                - Tus cartas: [%s]
                 - Tu puntuación: %d
                 - Mano suave (as vale 11 sin pasarse): %s
+                - Tienes pareja dividible: %s
                 - Carta visible de la banca: %s (valor %d)
                 - Acciones legales disponibles: %s
-                """.formatted(pts, soft ? "SI" : "NO", cartaVisibleBanca.get_carta_String(), bancaVal, listaAcciones);
+                """.formatted(
+                        cartasJugadorStr,
+                        pts,
+                        soft ? "SI" : "NO",
+                        esPareja ? "SI (dos cartas iguales)" : "NO",
+                        cartaVisibleBanca.get_carta_String(),
+                        bancaVal,
+                        listaAcciones
+                );
 
         int llamadaActual = llamadasApi.incrementAndGet();
         System.out.printf("  [IA] Llamada API #%d (decisión %d) | Consultando %s...%n",
@@ -99,8 +136,63 @@ public class AgenteAPI implements JugadorEstrategia {
 
         AccionBJ elegida = consultarAccionConReintento(descripcionEstado, accionesPermitidas, llamadaActual);
         cacheDecisiones.put(clave, elegida);
+        guardarEntradaCacheEnArchivo(clave, elegida);
         System.out.printf("  [IA] Llamada API #%d resuelta -> %s%n", llamadaActual, elegida);
         return elegida;
+    }
+
+    private void cargarCacheDesdeArchivo() {
+        if (!Files.exists(rutaCache)) {
+            return;
+        }
+        int cargadas = 0;
+        try (BufferedReader br = Files.newBufferedReader(rutaCache, StandardCharsets.UTF_8)) {
+            String linea;
+            while ((linea = br.readLine()) != null) {
+                String limpia = linea.trim();
+                if (limpia.isEmpty() || limpia.startsWith("#")) {
+                    continue;
+                }
+                int sep = limpia.lastIndexOf('=');
+                if (sep <= 0) {
+                    continue;
+                }
+                String clave = limpia.substring(0, sep).trim();
+                String valor = limpia.substring(sep + 1).trim().toUpperCase();
+                try {
+                    AccionBJ accion = AccionBJ.valueOf(valor);
+                    cacheDecisiones.put(clave, accion);
+                    cargadas++;
+                } catch (IllegalArgumentException ignored) {
+                    // Ignora líneas corruptas o con acciones obsoletas
+                }
+            }
+            if (cargadas > 0) {
+                System.out.printf("[Caché] Cargadas %d decisiones desde %s%n", cargadas, rutaCache.toAbsolutePath());
+            }
+        } catch (IOException e) {
+            System.err.println("[Caché] No se pudo leer " + rutaCache + ": " + e.getMessage());
+        }
+    }
+
+    private synchronized void guardarEntradaCacheEnArchivo(String clave, AccionBJ accion) {
+        try {
+            Path padre = rutaCache.getParent();
+            if (padre != null) {
+                Files.createDirectories(padre);
+            }
+            String linea = clave + "=" + accion.name() + System.lineSeparator();
+            try (BufferedWriter bw = Files.newBufferedWriter(
+                    rutaCache,
+                    StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.APPEND
+            )) {
+                bw.write(linea);
+            }
+        } catch (IOException e) {
+            System.err.println("[Caché] No se pudo guardar en " + rutaCache + ": " + e.getMessage());
+        }
     }
 
     private AccionBJ consultarAccionConReintento(
@@ -195,9 +287,9 @@ public class AgenteAPI implements JugadorEstrategia {
             case "PLANTARSE":
                 return "No pedir más cartas y plantarse con la mano actual.";
             case "DOBLAR":
-                return "Doblar la apuesta, recibir una sola carta y plantarse.";
+                return "Doblar la apuesta, recibir una sola carta y plantarse (óptimo con 10 u 11 frente a carta débil/media de la banca).";
             case "DIVIDIR":
-                return "Separar la pareja en dos manos.";
+                return "Separar la pareja en dos manos independientes (óptimo siempre con Ases o 8s, y con 2s, 3s, 6s, 7s o 9s frente a cartas débiles de la banca).";
             default:
                 return "";
         }
