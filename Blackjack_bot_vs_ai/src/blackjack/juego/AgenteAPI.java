@@ -23,8 +23,6 @@ public class AgenteAPI implements JugadorEstrategia {
     /** Pon a true para ver la respuesta JSON cruda de la Decisions API. */
     private static final boolean DEBUG_DECISIONS = false;
 
-    private static final String ARCHIVO_CACHE_POR_DEFECTO = "cache_decisiones_bj.txt";
-
     private static final String INSTRUCCION_ACCION =
             "Elige la mejor accion de Blackjack segun la estrategia optima para el estado descrito "
             + "(cartas, puntuacion, mano suave, pareja dividible y carta visible de la banca).";
@@ -41,11 +39,11 @@ public class AgenteAPI implements JugadorEstrategia {
     private long ultimaLlamadaMs = 0;
 
     public AgenteAPI(ProveedorLLM proveedor, String apiKey, String modelo) {
-        this(proveedor, apiKey, modelo, 15, Path.of(ARCHIVO_CACHE_POR_DEFECTO));
+        this(proveedor, apiKey, modelo, 15, rutaCachePorDefecto(proveedor, modelo));
     }
 
     public AgenteAPI(ProveedorLLM proveedor, String apiKey, String modelo, int maxPartidasIA) {
-        this(proveedor, apiKey, modelo, maxPartidasIA, Path.of(ARCHIVO_CACHE_POR_DEFECTO));
+        this(proveedor, apiKey, modelo, maxPartidasIA, rutaCachePorDefecto(proveedor, modelo));
     }
 
     public AgenteAPI(
@@ -59,11 +57,16 @@ public class AgenteAPI implements JugadorEstrategia {
         this.apiKey = apiKey;
         this.modelo = modelo;
         this.maxPartidasIA = Math.max(1, maxPartidasIA);
-        this.rutaCache = (rutaCache != null) ? rutaCache : Path.of(ARCHIVO_CACHE_POR_DEFECTO);
+        this.rutaCache = (rutaCache != null) ? rutaCache : rutaCachePorDefecto(proveedor, modelo);
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(15))
                 .build();
         cargarCacheDesdeArchivo();
+    }
+
+    private static Path rutaCachePorDefecto(ProveedorLLM proveedor, String modelo) {
+        String limpio = (proveedor.name() + "_" + modelo).replaceAll("[^a-zA-Z0-9._-]", "_");
+        return Path.of("cache_bj_" + limpio + ".txt");
     }
 
     private boolean esModeloDecisionApi() {
@@ -102,8 +105,10 @@ public class AgenteAPI implements JugadorEstrategia {
 
         AccionBJ cached = cacheDecisiones.get(clave);
         if (cached != null && accionesPermitidas.contains(cached)) {
-            System.out.printf("  [IA] Decisión %d | Estado %-28s -> %s (caché)%n",
-                    numDecision, clave, cached);
+            if (numDecision % 100==0) {
+                System.out.printf("  [%s] Decisión %d | Estado %-28s -> %s (caché)%n",
+                        proveedor, numDecision, clave, cached);
+            }
             return cached;
         }
 
@@ -112,7 +117,7 @@ public class AgenteAPI implements JugadorEstrategia {
                 .collect(Collectors.joining(", "));
 
         String descripcionEstado = """
-                Juegas al Blackjack (regla: la banca pide hasta 17 o más; blackjack paga 3:2; doblar roba 1 carta y planta; dividir separa pareja).
+                Juegas al Blackjack (regla: 8 mazos barajados cada ronda; la banca planta en 17; blackjack paga 3:2; doblar roba 1 carta y planta; dividir separa pareja).
                 Estado actual:
                 - Tus cartas: [%s]
                 - Tu puntuación: %d
@@ -131,13 +136,13 @@ public class AgenteAPI implements JugadorEstrategia {
                 );
 
         int llamadaActual = llamadasApi.incrementAndGet();
-        System.out.printf("  [IA] Llamada API #%d (decisión %d) | Consultando %s...%n",
-                llamadaActual, numDecision, clave);
+        System.out.printf("  [%s] Llamada API #%d (decisión %d) | Consultando %s...%n",
+                proveedor, llamadaActual, numDecision, clave);
 
         AccionBJ elegida = consultarAccionConReintento(descripcionEstado, accionesPermitidas, llamadaActual);
         cacheDecisiones.put(clave, elegida);
         guardarEntradaCacheEnArchivo(clave, elegida);
-        System.out.printf("  [IA] Llamada API #%d resuelta -> %s%n", llamadaActual, elegida);
+        System.out.printf("  [%s] Llamada API #%d resuelta -> %s%n", proveedor, llamadaActual, elegida);
         return elegida;
     }
 
@@ -164,11 +169,11 @@ public class AgenteAPI implements JugadorEstrategia {
                     cacheDecisiones.put(clave, accion);
                     cargadas++;
                 } catch (IllegalArgumentException ignored) {
-                    // Ignora líneas corruptas o con acciones obsoletas
                 }
             }
             if (cargadas > 0) {
-                System.out.printf("[Caché] Cargadas %d decisiones desde %s%n", cargadas, rutaCache.toAbsolutePath());
+                System.out.printf("[Caché %s] Cargadas %d decisiones desde %s%n",
+                        proveedor, cargadas, rutaCache.toAbsolutePath());
             }
         } catch (IOException e) {
             System.err.println("[Caché] No se pudo leer " + rutaCache + ": " + e.getMessage());
@@ -206,24 +211,22 @@ public class AgenteAPI implements JugadorEstrategia {
                 respetarRateLimit(intervaloMinimoMs());
                 String respuesta = esModeloDecisionApi()
                         ? llamarGeminiDecision(descripcionEstado, permitidas)
-                        : ((proveedor == ProveedorLLM.GEMINI)
-                                ? llamarGeminiTexto(descripcionEstado, permitidas)
-                                : llamarOpenAITexto(descripcionEstado, permitidas));
+                        : llamarGeminiTexto(descripcionEstado, permitidas);
 
                 AccionBJ parseada = parsearAccion(respuesta, permitidas);
                 if (parseada != null) {
                     return parseada;
                 }
                 AccionBJ porDefecto = permitidas.contains(AccionBJ.PEDIR) ? AccionBJ.PEDIR : permitidas.get(0);
-                System.out.printf("  [IA] Llamada #%d: respuesta no interpretable (\"%s\"). Uso %s por defecto.%n",
-                        llamadaActual, respuesta, porDefecto);
+                System.out.printf("  [%s] Llamada #%d: respuesta no interpretable (\"%s\"). Uso %s por defecto.%n",
+                        proveedor, llamadaActual, respuesta, porDefecto);
                 return porDefecto;
             } catch (RateLimitException rle) {
                 if (intento == maxIntentos) {
                     throw new RuntimeException("Límite de cuota excedido tras " + maxIntentos + " intentos", rle);
                 }
-                System.out.printf("  [IA] Llamada #%d recibió HTTP 429. Esperando 35s (reintento %d/%d)...%n",
-                        llamadaActual, intento, maxIntentos);
+                System.out.printf("  [%s] Llamada #%d recibió HTTP 429. Esperando 35s (reintento %d/%d)...%n",
+                        proveedor, llamadaActual, intento, maxIntentos);
                 dormir(35000);
             } catch (Exception e) {
                 throw new RuntimeException("Error llamando a la API de " + proveedor, e);
@@ -232,13 +235,6 @@ public class AgenteAPI implements JugadorEstrategia {
         return permitidas.get(0);
     }
 
-    /**
-     * Gemini Decisions API (POST /v1beta/decisions).
-     * - "input": texto compartido (string).
-     * - "questions": mapa de preguntas; una pregunta "choice" lleva "instructions" y
-     *   "criteria" = mapa {opción -> descripción}.
-     * - Respuesta: answers.accion.choice con la opción ganadora.
-     */
     private String llamarGeminiDecision(String descripcionEstado, List<AccionBJ> permitidas) throws Exception {
         String url = "https://generativelanguage.googleapis.com/v1beta/decisions";
 
@@ -329,40 +325,6 @@ public class AgenteAPI implements JugadorEstrategia {
         return extraerCampoTexto(resp.body(), "\"text\":");
     }
 
-    private String llamarOpenAITexto(String descripcionEstado, List<AccionBJ> permitidas) throws Exception {
-        String opciones = permitidas.stream().map(Enum::name).collect(Collectors.joining(" o "));
-        String prompt = descripcionEstado + "\nResponde UNICAMENTE con una palabra: " + opciones + ".";
-
-        String url = "https://api.openai.com/v1/chat/completions";
-        String body = """
-                {
-                  "model": "%s",
-                  "temperature": 0.0,
-                  "max_tokens": 16,
-                  "messages": [
-                    {"role": "system", "content": "Responde solo con una de las acciones legales indicadas."},
-                    {"role": "user", "content": %s}
-                  ]
-                }
-                """.formatted(modelo, escaparJson(prompt));
-
-        HttpRequest req = HttpRequest.newBuilder()
-                .uri(URI.create(url))
-                .header("Content-Type", "application/json")
-                .header("Authorization", "Bearer " + apiKey)
-                .POST(HttpRequest.BodyPublishers.ofString(body))
-                .build();
-
-        HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
-        if (resp.statusCode() == 429) {
-            throw new RateLimitException("HTTP 429: " + resp.body());
-        }
-        if (resp.statusCode() >= 400) {
-            throw new RuntimeException("HTTP " + resp.statusCode() + ": " + resp.body());
-        }
-        return extraerCampoTexto(resp.body(), "\"content\":");
-    }
-
     private static AccionBJ parsearAccion(String texto, List<AccionBJ> permitidas) {
         if (texto == null) return null;
         String limpia = texto.trim().toUpperCase();
@@ -374,10 +336,6 @@ public class AgenteAPI implements JugadorEstrategia {
         return null;
     }
 
-    /**
-     * Lee answers.accion.choice. No se puede buscar el nombre de la acción en todo el JSON
-     * porque "probabilities" lista TODAS las opciones como claves y siempre ganaría la primera.
-     */
     private static String extraerRespuestaDecision(String json) {
         int idxPregunta = json.indexOf("\"accion\"");
         if (idxPregunta == -1) return "";

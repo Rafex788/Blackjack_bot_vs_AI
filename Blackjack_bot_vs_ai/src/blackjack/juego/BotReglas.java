@@ -66,8 +66,11 @@ public class BotReglas implements JugadorEstrategia {
             return (pts == 19 && bancaVal == 6 && puedeDoblar) ? AccionBJ.DOBLAR : AccionBJ.PLANTARSE;
         }
         if (pts == 18) {
-            if (bancaVal >= 2 && bancaVal <= 6 && puedeDoblar) {
+            if (bancaVal >= 3 && bancaVal <= 6 && puedeDoblar) {
                 return AccionBJ.DOBLAR;
+            }
+            if (bancaVal == 2) {
+                return puedeDoblar ? AccionBJ.DOBLAR : AccionBJ.PLANTARSE;
             }
             if (bancaVal == 7 || bancaVal == 8) {
                 return AccionBJ.PLANTARSE;
