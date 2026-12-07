@@ -123,6 +123,12 @@ public class SimuladorBlackjack {
             boolean dealBJ = dealer.esBlackjackNatural();
             if (jugBJ || dealBJ) {
                 double netoRonda = resultadoSeguro;
+                //
+                if(logDetallado) {
+                System.out.println("Cartas Dealer: " + dealer.getCartas().get(0).get_carta_String() + " " + dealer.getCartas().get(1).get_carta_String());
+                System.out.println("Cartas jugador: " + manoInicial.getCartas().get(0).get_carta_String() + " " + manoInicial.getCartas().get(1).get_carta_String());
+                }
+                //
                 if (jugBJ && dealBJ) {
                     empates++;
                     if (logDetallado) {
@@ -168,7 +174,12 @@ public class SimuladorBlackjack {
                     idxMano++;
                     continue;
                 }
-
+                //
+                if(logDetallado) {
+	                System.out.println("Cartas Dealer: " + dealer.getCartas().get(0).get_carta_String() + " ?");
+	                System.out.println("Cartas jugador: " + manoInicial.getCartas().get(0).get_carta_String() + " " + manoInicial.getCartas().get(1).get_carta_String());
+                }
+                //
                 while (!manoActual.sePaso() && manoActual.puntuacion() < 21 && !manoActual.isDoblada()) {
                     List<AccionBJ> permitidas = accionesPermitidas(manoActual, manosJugador.size());
                     AccionBJ elegida = estrategia.decidirAccion(manoActual, cartaVisibleBanca, permitidas);
@@ -181,6 +192,15 @@ public class SimuladorBlackjack {
                         break;
                     } else if (elegida == AccionBJ.PEDIR) {
                         manoActual.agregar(baraja.repartir());
+                        if(logDetallado) {
+	                        System.out.println("Carta repartida al jugador correctamente");
+	                        System.out.println("Cartas Dealer: " + dealer.getCartas().get(0).get_carta_String() + " ?");
+	                        System.out.print("Cartas jugador: ");
+	                        for(Carta c : manoInicial.getCartas()) {
+	                        	System.out.print(c.get_carta_String() + " ");
+	                        }
+	                        System.out.println();
+                        }
                     } else if (elegida == AccionBJ.DOBLAR) {
                         dobles++;
                         double apuestaExtra = manoActual.getApuesta();
@@ -188,6 +208,15 @@ public class SimuladorBlackjack {
                         manoActual.setApuesta(apuestaExtra * 2.0);
                         manoActual.setDoblada(true);
                         manoActual.agregar(baraja.repartir());
+                        if(logDetallado) {
+	                        System.out.println("Carta repartida al jugador al doblar correctamente");
+	                        System.out.println("Cartas Dealer: " + dealer.getCartas().get(0).get_carta_String() + " ?");
+	                        System.out.print("Cartas jugador: ");
+	                        for(Carta c : manoInicial.getCartas()) {
+	                        	System.out.print(c.get_carta_String() + " ");
+	                        }
+	                        System.out.println();
+                        }
                         break;
                     } else if (elegida == AccionBJ.DIVIDIR) {
                         splits++;
@@ -205,6 +234,21 @@ public class SimuladorBlackjack {
                         nuevaMano.agregar(baraja.repartir());
 
                         manosJugador.add(idxMano + 1, nuevaMano);
+                        
+                        if(logDetallado) {
+	                        System.out.println("Carta repartida al jugador al dividir correctamente");
+	                        System.out.println("Cartas Dealer: " + dealer.getCartas().get(0).get_carta_String() + " ?");
+	                        System.out.print("Cartas jugador mano inicial: ");
+	                        for(Carta c : manoInicial.getCartas()) {
+	                        	System.out.print(c.get_carta_String() + " ");
+	                        }
+	                        System.out.println();
+	                        System.out.print("Cartas jugador nueva mano: ");
+	                        for(Carta c : nuevaMano.getCartas()) {
+	                        	System.out.print(c.get_carta_String() + " ");
+	                        }
+	                        System.out.println();
+                        }
 
                         if (dividirAses) {
                             manoActual.setDoblada(true);
@@ -241,7 +285,21 @@ public class SimuladorBlackjack {
                 int pJug = m.puntuacion();
                 String etiqueta;
                 double deltaMano;
-
+                
+                if(logDetallado) {
+	                System.out.println("Carta repartidas al dealer correctamente");
+	                System.out.print("Cartas Dealer: ");
+	                for(Carta c : dealer.getCartas()) {
+	                	System.out.print(c.get_carta_String() + " ");
+	                }
+	                System.out.println();
+	                System.out.print("Cartas jugador: ");
+	                for(Carta c : m.getCartas()) {
+	                	System.out.print(c.get_carta_String() + " ");
+	                }
+	                System.out.println();
+                }
+                
                 if (m.sePaso()) {
                     busts++;
                     derrotas++;
